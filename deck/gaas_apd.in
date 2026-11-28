@@ -1,0 +1,208 @@
+#=========================================================
+#  GaAs reach-through APD  -  gaas_apd.in   (v4)
+#  Silvaco ATLAS 5.28.1.R / DeckBuild 5.0.10.R
+#  Run with:  deckbuild -run gaas_apd.in
+#
+#  v4 changes vs v3:
+#   - removed constant real/imag index -> ATLAS GaAs n,k tables
+#     (wavelength-dependent; gives a real band-edge cutoff)
+#   - beam now has front.refl (air/GaAs Fresnel loss included)
+#   - unity-gain reference moved to 10 V (after reach-through)
+#   - breakdown sweep uses compliance instead of curvetrace
+#   - added dark I-V log
+#   - spectral sweep extended past band edge (to 0.90 um)
+#   - OUTPUT statement trimmed to parameters ATLAS accepts
+#
+#  OUTPUT FILES
+#    gaas_apd_structure.str        - doped structure
+#    gaas_apd_breakdown_iv.log     - seeded reverse I-V to Vbr
+#    gaas_apd_efield_20V.str       - E-field profile at -20 V
+#    gaas_apd_dark_iv.log          - dark reverse I-V
+#    gaas_apd_photo_iv_850nm.log   - photocurrent vs bias
+#    gaas_apd_optical_20V.str      - photogen + recomb at -20 V
+#    gaas_apd_spectral_qe.log      - spectral response at -20 V
+#=========================================================
+
+#=========================================================
+#  DECK 1 : mesh, structure, doping
+#=========================================================
+go atlas
+title GaAs APD - Doped Device Structure
+
+mesh space.mult=1.0
+
+x.mesh loc=0.0   spac=0.5
+x.mesh loc=2.0   spac=0.25
+x.mesh loc=8.0   spac=0.25
+x.mesh loc=10.0  spac=0.5
+
+y.mesh loc=0.0   spac=0.02
+y.mesh loc=0.2   spac=0.01
+y.mesh loc=1.0   spac=0.05
+y.mesh loc=1.4   spac=0.01
+y.mesh loc=1.8   spac=0.004
+y.mesh loc=2.3   spac=0.05
+
+# 1: p+ window / contact
+# 2: pi absorption
+# 3: p charge (multiplication) layer
+# 4: n+ contact
+region num=1 material=GaAs x.min=0 x.max=10 y.min=0.0 y.max=0.2
+region num=2 material=GaAs x.min=0 x.max=10 y.min=0.2 y.max=1.4
+region num=3 material=GaAs x.min=0 x.max=10 y.min=1.4 y.max=1.8
+region num=4 material=GaAs x.min=0 x.max=10 y.min=1.8 y.max=2.3
+
+electrode name=anode   top
+electrode name=cathode bottom
+
+doping region=1 uniform p.type conc=1e18
+doping region=2 uniform p.type conc=1e14
+doping region=3 uniform p.type conc=7e16
+doping region=4 uniform n.type conc=1e18
+
+struct outfile=gaas_apd_structure.str
+
+
+#=========================================================
+#  DECK 2 : breakdown, multiplication gain, E-field
+#=========================================================
+go atlas
+title GaAs APD - Avalanche Breakdown Analysis
+
+mesh infile=gaas_apd_structure.str
+
+material material=GaAs taun0=1e-8 taup0=1e-8
+material material=GaAs copt=2.0e-10
+material material=GaAs augn=1.0e-30 augp=1.0e-31
+
+models srh optr auger conmob fldmob bgn fermi print
+
+impact selb an1=1.899e5 an2=1.899e5 bn1=5.75e5 bn2=5.75e5 betan=1.82 \
+            ap1=2.215e5 ap2=2.215e5 bp1=6.57e5 bp2=6.57e5 betap=1.75
+
+method newton trap climit=1e-4 maxtraps=10 itlimit=25
+
+output con.band val.band charge band.param \
+       e.mobility h.mobility e.field j.electron j.hole \
+       qfn qfp \
+       opt.intens \
+       recomb
+
+beam num=1 x.origin=5.0 y.origin=-1.0 angle=90.0 \
+     wavelength=0.850 min.window=-3.0 max.window=3.0 \
+     reflects=2 front.refl back.refl
+
+solve init
+solve vanode=0.0
+solve vanode=-0.1
+solve vanode=-1.0
+
+title Seeded Reverse I-V and Multiplication Gain vs Bias
+log outf=gaas_apd_breakdown_iv.log
+solve vanode=-1.0 vstep=-1.0 vfinal=-30.0 name=anode b1=1e-3
+solve             vstep=-0.5 vfinal=-35.0 name=anode b1=1e-3
+solve             vstep=-0.1 vfinal=-40.0 name=anode b1=1e-3 \
+      compliance=1e-5 cname=anode
+log off
+
+extract init infile="gaas_apd_breakdown_iv.log"
+extract name="I_unity" y.val from curve(abs(v."anode"), abs(i."anode")) \
+        where x.val=10.0
+extract name="Vbr" x.val from curve(abs(v."anode"), abs(i."anode")) \
+        where y.val=1.e-6
+extract name="M20" y.val from curve(abs(v."anode"), abs(i."anode")/$"I_unity") where x.val=20.0
+extract name="M30" y.val from curve(abs(v."anode"), abs(i."anode")/$"I_unity") where x.val=30.0
+extract name="M35" y.val from curve(abs(v."anode"), abs(i."anode")/$"I_unity") where x.val=35.0
+extract name="M36" y.val from curve(abs(v."anode"), abs(i."anode")/$"I_unity") where x.val=36.0
+
+# ---- E-field profile safely below breakdown ----
+solve init
+solve vanode=-0.1
+solve vanode=-1.0
+solve vanode=-1.0 vstep=-2.0 vfinal=-20.0 name=anode
+
+title Electric Field Profile through Charge Layer at -20V
+save outf=gaas_apd_efield_20V.str
+
+
+#=========================================================
+#  DECK 3 : dark I-V, photocurrent, spectral QE
+#=========================================================
+go atlas
+title GaAs APD - Dark Current, Photocurrent and Spectral QE
+
+mesh infile=gaas_apd_structure.str
+
+material material=GaAs taun0=1e-8 taup0=1e-8
+material material=GaAs copt=2.0e-10
+material material=GaAs augn=1.0e-30 augp=1.0e-31
+
+models srh optr auger conmob fldmob bgn fermi print
+
+impact selb an1=1.899e5 an2=1.899e5 bn1=5.75e5 bn2=5.75e5 betan=1.82 \
+            ap1=2.215e5 ap2=2.215e5 bp1=6.57e5 bp2=6.57e5 betap=1.75
+
+method newton trap climit=1e-4 maxtraps=10 itlimit=25
+
+output con.band val.band charge band.param \
+       e.mobility h.mobility e.field j.electron j.hole \
+       qfn qfp \
+       opt.intens \
+       recomb
+
+beam num=1 x.origin=5.0 y.origin=-1.0 angle=90.0 \
+     wavelength=0.850 min.window=-3.0 max.window=3.0 \
+     reflects=2 front.refl back.refl
+
+# ---- Dark reverse I-V (beam off) ----
+solve init
+solve vanode=-0.1
+solve vanode=-1.0
+
+title Dark Reverse I-V
+log outf=gaas_apd_dark_iv.log
+solve vanode=-1.0 vstep=-1.0 vfinal=-30.0 name=anode
+log off
+
+extract init infile="gaas_apd_dark_iv.log"
+extract name="Idark20" y.val from curve(abs(v."anode"), abs(i."anode")) where x.val=20.0
+
+# ---- Photocurrent vs bias, full illumination ----
+solve init
+solve vanode=-0.1
+solve vanode=-1.0
+
+title Photocurrent vs Reverse Bias at 850nm
+log outf=gaas_apd_photo_iv_850nm.log
+solve vanode=-1.0 vstep=-1.0 vfinal=-20.0 name=anode b1=1.0
+log off
+
+title Photogeneration Rate and Recombination Losses at -20V
+save outf=gaas_apd_optical_20V.str
+
+# ---- Spectral response at fixed bias (-20 V) ----
+solve init
+solve vanode=-0.1
+solve vanode=-1.0
+solve vanode=-1.0 vstep=-2.0 vfinal=-20.0 name=anode
+
+title Spectral Responsivity and Quantum Efficiency at -20V
+log outf=gaas_apd_spectral_qe.log
+solve b1=1.0 lambda=0.400
+solve b1=1.0 lambda=0.450
+solve b1=1.0 lambda=0.500
+solve b1=1.0 lambda=0.550
+solve b1=1.0 lambda=0.600
+solve b1=1.0 lambda=0.650
+solve b1=1.0 lambda=0.700
+solve b1=1.0 lambda=0.750
+solve b1=1.0 lambda=0.800
+solve b1=1.0 lambda=0.820
+solve b1=1.0 lambda=0.850
+solve b1=1.0 lambda=0.860
+solve b1=1.0 lambda=0.870
+solve b1=1.0 lambda=0.880
+solve b1=1.0 lambda=0.900
+log off
+
+quit
